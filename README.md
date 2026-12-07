@@ -1,5 +1,7 @@
 <p align="center"><img src="agent/PhoneBox.Agent/phonebox.ico" width="72" alt="PhoneBox icon"></p>
 
+> **PhoneBox Desk — версия этого форка для macOS → Android.** [Скачать подписанный APK для Android 8+](https://github.com/Doofus100500/phonebox/releases/latest/download/phonebox-desk.apk) · [Настроить агент на Mac и сопряжение по Wi-Fi](desk/README.md). Для Desk не используйте установщики полного агента ниже.
+
 <h1 align="center">PhoneBox</h1>
 
 <p align="center">
