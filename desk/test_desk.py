@@ -1,6 +1,6 @@
-import unittest
 import tempfile
 import threading
+import unittest
 from pathlib import Path
 
 
@@ -30,6 +30,16 @@ class DeskTests(unittest.TestCase):
                 server.shutdown()
                 worker.join()
                 server.server_close()
+
+    def test_wall_deadline_closes_socket(self):
+        import socket
+
+        import desk
+
+        left, right = socket.socketpair()
+        with left, right, desk.wall_deadline(left, 0.05):
+            right.settimeout(1)
+            self.assertEqual(right.recv(1), b"")
 
     def test_attention_requires_fresh_known_event(self):
         import desk

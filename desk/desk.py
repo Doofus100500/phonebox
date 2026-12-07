@@ -16,8 +16,28 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+
+
+@contextmanager
+def wall_deadline(sock, seconds):
+    # Hold a distinct descriptor throughout cancellation; fd reuse cannot target a later client.
+    with socket.socket(fileno=os.dup(sock.fileno())) as guard:
+
+        def interrupt():
+            with suppress(OSError):
+                guard.shutdown(socket.SHUT_RDWR)
+
+        timer = threading.Timer(seconds, interrupt)
+        timer.daemon = True
+        timer.start()
+        try:
+            yield
+        finally:
+            timer.cancel()
+            timer.join()
 
 
 def init(state):
@@ -65,7 +85,8 @@ def server(state, host, port, snapshot):
             sock, addr = super().get_request()
             sock.settimeout(3)
             try:
-                return ctx.wrap_socket(sock, server_side=True), addr
+                with wall_deadline(sock, 3):
+                    return ctx.wrap_socket(sock, server_side=True), addr
             except OSError:
                 sock.close()
                 raise
@@ -73,7 +94,8 @@ def server(state, host, port, snapshot):
     class Handler(BaseHTTPRequestHandler):
         def handle(self):
             try:
-                super().handle()
+                with wall_deadline(self.connection, 4):
+                    super().handle()
             except (ConnectionError, ssl.SSLError, TimeoutError):
                 pass
 
@@ -100,12 +122,12 @@ def server(state, host, port, snapshot):
 
     listener = Listener((host, port), Handler)
     der = ssl.PEM_cert_to_DER_cert((state / "cert.pem").read_text())
-    return listener, dict(
-        host=host,
-        port=listener.server_port,
-        pin=hashlib.sha256(der).hexdigest(),
-        key=token,
-    )
+    return listener, {
+        "host": host,
+        "port": listener.server_port,
+        "pin": hashlib.sha256(der).hexdigest(),
+        "key": token,
+    }
 
 
 def fetch(ticket, method="GET", path="/v1/status"):
@@ -114,28 +136,30 @@ def fetch(ticket, method="GET", path="/v1/status"):
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-    with socket.create_connection(
-        (str(ipaddress.IPv4Address(ticket["host"])), ticket["port"]), timeout=4
-    ) as raw:
-        with ctx.wrap_socket(raw) as sock:
-            cert = sock.getpeercert(binary_form=True)
-            if not cert or not hmac.compare_digest(
-                hashlib.sha256(cert).hexdigest(), ticket["pin"]
-            ):
-                raise ValueError("Certificate changed; pair again locally")
-            sock.sendall(
-                f"{method} {path} HTTP/1.0\r\nAuthorization: Bearer {ticket['key']}\r\n\r\n".encode(
-                    "ascii"
-                )
+    with (
+        socket.create_connection(
+            (str(ipaddress.IPv4Address(ticket["host"])), ticket["port"]), timeout=4
+        ) as raw,
+        ctx.wrap_socket(raw) as sock,
+    ):
+        cert = sock.getpeercert(binary_form=True)
+        if not cert or not hmac.compare_digest(
+            hashlib.sha256(cert).hexdigest(), ticket["pin"]
+        ):
+            raise ValueError("Certificate changed; pair again locally")
+        sock.sendall(
+            f"{method} {path} HTTP/1.0\r\nAuthorization: Bearer {ticket['key']}\r\n\r\n".encode(
+                "ascii"
             )
-            r = http.client.HTTPResponse(sock)
-            r.begin()
-            if r.status != 200:
-                raise PermissionError(r.status)
-            body = r.read(16385)
-            if len(body) > 16384:
-                raise ValueError("Oversize snapshot")
-            return json.loads(body)
+        )
+        r = http.client.HTTPResponse(sock)
+        r.begin()
+        if r.status != 200:
+            raise PermissionError(r.status)
+        body = r.read(16385)
+        if len(body) > 16384:
+            raise ValueError("Oversize snapshot")
+        return json.loads(body)
 
 
 def attention(path, now):
@@ -176,11 +200,11 @@ def windows(result):
             and m > 0
         ):
             out.append(
-                dict(
-                    minutes=m,
-                    remaining=round(100 - u, 1),
-                    reset=t if type(t) is int and 0 < t < 253402300800 else None,
-                )
+                {
+                    "minutes": m,
+                    "remaining": round(100 - u, 1),
+                    "reset": t if type(t) is int and 0 < t < 253402300800 else None,
+                }
             )
     return out
 
@@ -271,16 +295,16 @@ class Metrics:
                 ]
         self.net = (now, n.bytes_recv, n.bytes_sent)
         q, when = self.q
-        return dict(
-            attention=attention(self.source, int(time.time())),
-            at=int(time.time()),
-            cpu=p.cpu_percent(interval=0.1),
-            ram=p.virtual_memory().percent,
-            free=p.disk_usage("/").free,
-            network=speed,
-            quota=q,
-            quotaAt=when,
-        )
+        return {
+            "attention": attention(self.source, int(time.time())),
+            "at": int(time.time()),
+            "cpu": p.cpu_percent(interval=0.1),
+            "ram": p.virtual_memory().percent,
+            "free": p.disk_usage("/").free,
+            "network": speed,
+            "quota": q,
+            "quotaAt": when,
+        }
 
 
 def render(s):
@@ -302,7 +326,9 @@ def render(s):
     )
     if s["network"]:
         lines.append(
-            "Сеть  ↓ %.0f   ↑ %.0f КиБ/с" % tuple(v / 1024 for v in s["network"])
+            "Сеть  ↓ {:.0f}   ↑ {:.0f} КиБ/с".format(
+                *tuple(v / 1024 for v in s["network"])
+            )
         )
     lines += ["", "CODEX · ОСТАТОК"]
     if not s["quota"]:
