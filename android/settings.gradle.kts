@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "DeskPanel"
-include(":app")
+include(":app", ":monitor")
